@@ -4,8 +4,8 @@ on:
   push:
     branches: [main]
   schedule:
-    # Toutes les 30 min, décalé des heures pleines où GitHub est le plus chargé.
-    - cron: "7,37 * * * *"
+    # Quatre essais par heure, hors des heures pleines : GitHub en saute ou en retarde souvent.
+    - cron: "9,24,39,54 * * * *"
   workflow_dispatch:
 
 permissions:
