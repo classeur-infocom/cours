@@ -1,0 +1,105 @@
+name: Site
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Toutes les 30 min, décalé des heures pleines où GitHub est le plus chargé.
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Versions figées : une mise à jour malveillante d'une brique ne serait pas prise automatiquement.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Le code vit dans un dépôt privé, lu avec une clé en lecture seule.
+          repository: ${{ github.repository_owner }}/code
+          ssh-key: ${{ secrets.CLE_CODE }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --omit=dev --ignore-scripts
+      - name: Génération du site
+        run: SITE_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/" npm run build
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          SITE_ACCES: ${{ secrets.SITE_ACCES }}
+          ONESIGNAL_APP_ID: ${{ secrets.ONESIGNAL_APP_ID }}
+          ONESIGNAL_API_KEY: ${{ secrets.ONESIGNAL_API_KEY }}
+          # Un commit contenant [essai-notification] envoie un message d'essai à tous les abonnés.
+          TEST_NOTIF: ${{ contains(github.event.head_commit.message, '[essai-notification]') }}
+          EDT_ICS_URL: ${{ secrets.EDT_ICS_URL }}
+          EDT_ICS_URL_DE: ${{ secrets.EDT_ICS_URL_DE || secrets.EDT_ICS_URL_ALLEMAND || secrets.EDT_ICS_ALLEMAND || secrets.EDT_ICS_URL_ALL || secrets.EDT_ICS_URL2 || secrets.EDT_ICS_URL_2 || secrets.EDT_ICS_DE || secrets.EDT_ALLEMAND }}
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+  # Les anciennes exécutions (journaux, fichiers, publications) sont effacées au bout d'un jour,
+  # ou immédiatement si le message du commit contient [purge].
+  menage:
+    needs: deploy
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      deployments: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          HEURES: ${{ contains(github.event.head_commit.message, '[purge]') && '0' || '24' }}
+        run: |
+          limite=$(date -u -d "-$HEURES hours" +%Y-%m-%dT%H:%M:%SZ)
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?per_page=100" \
+            --jq ".workflow_runs[] | select(.status == \"completed\" and .created_at < \"$limite\") | .id" > runs
+          while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id" || true; done < runs
+          # La publication la plus récente reste ; les précédentes sont retirées.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/deployments?per_page=100" \
+            --jq ".[] | select(.created_at < \"$limite\") | .id" > publications
+          while read -r id; do
+            gh api -X POST "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" -f state=inactive > /dev/null 2>&1 || true
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/deployments/$id" > /dev/null 2>&1 || true
+          done < publications
+          # Les fichiers d'une exécution effacée peuvent lui survivre.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
+            --jq ".artifacts[] | select(.created_at < \"$limite\") | .id" > fichiers
+          while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" || true; done < fichiers
+          echo "Fichiers effacés : $(wc -l < fichiers)"
+          echo "Exécutions effacées : $(wc -l < runs)"
+
+  # GitHub coupe les tâches planifiées d'un dépôt public sans activité depuis 60 jours.
+  maintien:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/site.yml/enable"
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
