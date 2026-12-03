@@ -1,0 +1,33 @@
+name: Relance
+
+# GitHub saute souvent les tâches planifiées : chaque mise à jour programme donc la suivante.
+# L'attente vient du « Wait timer » (20 minutes) de l'environnement « relance » : aucune machine ne tourne pendant ce temps.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+# Une seule chaîne à la fois : une nouvelle attente remplace la précédente.
+concurrency:
+  group: relance
+  cancel-in-progress: true
+
+jobs:
+  suivante:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: relance
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Garde-fou : sans le minuteur, la chaîne s'arrête au lieu de tourner en boucle.
+          depart=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)
+          attente=$(( $(date +%s) - $(date -d "$depart" +%s) ))
+          if [ "$attente" -lt 600 ]; then
+            echo "::error::Minuteur absent : règle « Wait timer » = 20 sur l'environnement relance."
+            exit 1
+          fi
+          gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main

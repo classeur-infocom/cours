@@ -92,6 +92,18 @@ jobs:
           echo "Fichiers effacés : $(wc -l < fichiers)"
           echo "Exécutions effacées : $(wc -l < runs)"
 
+  # Programme la mise à jour suivante (voir relance.yml), même après un échec.
+  suivante:
+    needs: deploy
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run relance.yml --repo "$GITHUB_REPOSITORY" --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   # GitHub coupe les tâches planifiées d'un dépôt public sans activité depuis 60 jours.
   maintien:
     if: github.event_name == 'schedule'
